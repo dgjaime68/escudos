@@ -1,0 +1,240 @@
+name: Escudos
+
+# Buscar, renombrar, borrar o agregar escudos del repositorio.
+# Se abre desde Actions > Escudos > Run workflow.
+# Buscar no cambia nada. Las demás acciones necesitan:
+# Settings > Actions > General > Workflow permissions > Read and write permissions.
+
+on:
+  workflow_dispatch:
+    inputs:
+      accion:
+        description: 'Qué hacer'
+        type: choice
+        required: true
+        default: Buscar
+        options:
+          - Buscar
+          - Renombrar
+          - Borrar
+          - Agregar desde enlace
+      nombre:
+        description: 'Equipo o archivo (ej: Toluca, o liga-mx/toluca.png para ser exacto)'
+        type: string
+        required: true
+      nuevo_nombre:
+        description: 'Renombrar / Agregar: nombre nuevo del archivo (sin extensión)'
+        type: string
+        required: false
+      carpeta:
+        description: 'Agregar: carpeta destino (ej: liga-mx). Vacío = raíz'
+        type: string
+        required: false
+      enlace:
+        description: 'Agregar: dirección (https://...) de la imagen'
+        type: string
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: escudos
+  cancel-in-progress: false
+
+jobs:
+  escudos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ejecutar
+        env:
+          ACCION: ${{ inputs.accion }}
+          NOMBRE: ${{ inputs.nombre }}
+          NUEVO: ${{ inputs.nuevo_nombre }}
+          CARPETA: ${{ inputs.carpeta }}
+          ENLACE: ${{ inputs.enlace }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys, subprocess, unicodedata, urllib.request
+
+          EXT = ('.png', '.jpg', '.jpeg', '.webp')
+          accion = os.environ.get('ACCION', '').strip()
+          nombre = os.environ.get('NOMBRE', '').strip()
+          nuevo = os.environ.get('NUEVO', '').strip()
+          carpeta = os.environ.get('CARPETA', '').strip().strip('/')
+          enlace = os.environ.get('ENLACE', '').strip()
+          summary = os.environ.get('GITHUB_STEP_SUMMARY')
+
+          def out(t=''):
+              print(t)
+              if summary:
+                  with open(summary, 'a', encoding='utf-8') as f:
+                      f.write(t + '\n')
+
+          def compact(s):
+              s = unicodedata.normalize('NFKD', s.lower())
+              s = ''.join(c for c in s if not unicodedata.combining(c))
+              return re.sub(r'[^a-z0-9]+', '', s)
+
+          def limpio(s):
+              # nombre de archivo: minúsculas, sin acentos, sin espacios ni símbolos
+              return compact(s)
+
+          def archivos():
+              res = []
+              for root, dirs, files in os.walk('.'):
+                  dirs[:] = [d for d in dirs if not d.startswith('.')]
+                  for fn in files:
+                      if fn.lower().endswith(EXT):
+                          p = os.path.normpath(os.path.join(root, fn)).replace(os.sep, '/')
+                          res.append(p)
+              return sorted(res)
+
+          def base(p):
+              b = os.path.basename(p)
+              return b[:b.rfind('.')]
+
+          def buscar(q):
+              if '/' in q or q.lower().endswith(EXT):
+                  ex = [p for p in archivos() if p.lower() == q.lower().lstrip('./')]
+                  if ex:
+                      return ex
+              k = compact(re.sub(r'\.(png|jpe?g|webp)$', '', q, flags=re.I).split('/')[-1])
+              if not k:
+                  return []
+              exact, parecidos = [], []
+              for p in archivos():
+                  kb = compact(base(p))
+                  if kb == k:
+                      exact.append(p)
+                  elif len(k) >= 3 and (k in kb or (len(kb) >= 3 and kb in k)):
+                      parecidos.append(p)
+              return exact, parecidos
+
+          def listar(titulo, lst):
+              out(f'**{titulo}**')
+              for p in lst:
+                  out(f'- `{p}`  (la app lo busca como `{compact(base(p))}`)')
+
+          def git(*a):
+              subprocess.run(['git', *a], check=True)
+
+          def guardar(msg):
+              git('config', 'user.name', 'github-actions')
+              git('config', 'user.email', 'actions@users.noreply.github.com')
+              git('add', '-A')
+              if subprocess.run(['git', 'diff', '--cached', '--quiet']).returncode == 0:
+                  out('No hubo cambios que guardar.')
+                  return
+              git('commit', '-m', msg)
+              git('push')
+              out('✅ Guardado.')
+
+          def uno(q):
+              """Devuelve el único archivo que corresponde a q, o termina con aviso."""
+              r = buscar(q)
+              if isinstance(r, list):
+                  exact, par = r, []
+              else:
+                  exact, par = r
+              if len(exact) == 1:
+                  return exact[0]
+              if len(exact) > 1:
+                  out('### Hay varios con ese nombre. Repite indicando la ruta exacta en «Equipo o archivo»:')
+                  listar('Coincidencias', exact)
+                  sys.exit(1)
+              if par:
+                  out('### No hay uno exacto. ¿Era alguno de estos? Repite con la ruta exacta:')
+                  listar('Parecidos', par)
+              else:
+                  out(f'### No existe ningún escudo parecido a «{q}».')
+              sys.exit(1)
+
+          def ruta_segura(*partes):
+              for x in partes:
+                  if '..' in x or x.startswith('/') or '\\' in x:
+                      out('### Nombre o carpeta no permitidos.')
+                      sys.exit(1)
+
+          out(f'## Escudos · {accion} · «{nombre}»')
+          ruta_segura(nombre, nuevo, carpeta)
+
+          if accion == 'Buscar':
+              r = buscar(nombre)
+              exact, par = (r, []) if isinstance(r, list) else r
+              if exact:
+                  listar('✅ Existe', exact)
+              else:
+                  out(f'❌ No hay escudo con el nombre «{nombre}».')
+              if par:
+                  listar('Parecidos (por si está mal escrito)', par)
+              if not exact:
+                  out(f'\nPara agregarlo usa la acción «Agregar desde enlace» con el nombre `{limpio(nombre)}`.')
+              out(f'\nTotal de escudos en el repositorio: {len(archivos())}')
+
+          elif accion == 'Renombrar':
+              if not nuevo:
+                  out('### Falta el nombre nuevo.')
+                  sys.exit(1)
+              p = uno(nombre)
+              ext = os.path.splitext(p)[1].lower()
+              n = limpio(re.sub(r'\.(png|jpe?g|webp)$', '', nuevo, flags=re.I))
+              if not n:
+                  out('### El nombre nuevo no es válido.')
+                  sys.exit(1)
+              dest = os.path.join(os.path.dirname(p), n + ext)
+              if os.path.exists(dest) and os.path.abspath(dest) != os.path.abspath(p):
+                  out(f'### Ya existe `{dest}`.')
+                  sys.exit(1)
+              git('mv', p, dest)
+              out(f'`{p}` → `{dest}`')
+              guardar(f'Escudos: renombrar {p} a {dest}')
+
+          elif accion == 'Borrar':
+              p = uno(nombre)
+              git('rm', '-q', p)
+              out(f'Borrado `{p}`')
+              guardar(f'Escudos: borrar {p}')
+
+          elif accion.startswith('Agregar'):
+              if not enlace.lower().startswith(('http://', 'https://')):
+                  out('### Falta la dirección de la imagen (debe empezar con https://).')
+                  sys.exit(1)
+              n = limpio(re.sub(r'\.(png|jpe?g|webp)$', '', nuevo or nombre, flags=re.I))
+              if not n:
+                  out('### El nombre no es válido.')
+                  sys.exit(1)
+              req = urllib.request.Request(enlace, headers={'User-Agent': 'Mozilla/5.0'})
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  data = r.read(6 * 1024 * 1024 + 1)
+              if len(data) > 6 * 1024 * 1024:
+                  out('### La imagen pesa más de 6 MB.')
+                  sys.exit(1)
+              if data[:8] == b'\x89PNG\r\n\x1a\n':
+                  ext = '.png'
+              elif data[:3] == b'\xff\xd8\xff':
+                  ext = '.jpg'
+              elif data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+                  ext = '.webp'
+              else:
+                  out('### Esa dirección no es una imagen PNG, JPG o WEBP (puede ser SVG o una página web).')
+                  sys.exit(1)
+              ya = buscar(n)
+              ya = ya if isinstance(ya, list) else ya[0]
+              if ya:
+                  listar('Ya existe (bórralo o renómbralo primero)', ya)
+                  sys.exit(1)
+              if carpeta:
+                  os.makedirs(carpeta, exist_ok=True)
+              dest = os.path.join(carpeta, n + ext) if carpeta else n + ext
+              with open(dest, 'wb') as f:
+                  f.write(data)
+              out(f'Guardado `{dest}` ({len(data)//1024} KB)')
+              guardar(f'Escudos: agregar {dest}')
+          else:
+              out('### Acción desconocida.')
+              sys.exit(1)
+          PY
+          
