@@ -1,0 +1,39 @@
+name: Descomprimir logos de canales
+
+on:
+  push:
+    paths:
+      - 'subir/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: descomprimir
+  cancel-in-progress: false
+
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Hay zip?
+        id: z
+        run: |
+          if ls subir/*.zip subir/*.ZIP >/dev/null 2>&1; then echo "hay=1" >> "$GITHUB_OUTPUT"; else echo "hay=0" >> "$GITHUB_OUTPUT"; fi
+      - name: Pillow (reduce imágenes grandes; opcional)
+        if: steps.z.outputs.hay == '1'
+        run: pip install pillow --break-system-packages || pip install pillow || true
+      - name: Descomprimir y normalizar
+        if: steps.z.outputs.hay == '1'
+        run: python3 descomprimir.py
+      - name: Guardar cambios
+        if: steps.z.outputs.hay == '1'
+        run: |
+          git config user.name "xeev-bot"
+          git config user.email "xeev-bot@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet && echo "Sin cambios" && exit 0
+          git commit -m "Logos de canales: descomprimidos desde subir/"
+          git push
