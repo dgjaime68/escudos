@@ -21,7 +21,7 @@ jobs:
       - name: Hay zip?
         id: z
         run: |
-          if ls subir/*.zip subir/*.ZIP >/dev/null 2>&1; then echo "hay=1" >> "$GITHUB_OUTPUT"; else echo "hay=0" >> "$GITHUB_OUTPUT"; fi
+          if [ -d subir ] && [ -n "$(find subir -maxdepth 1 -type f -iname '*.zip' | head -n1)" ]; then echo "hay=1" >> "$GITHUB_OUTPUT"; else echo "hay=0" >> "$GITHUB_OUTPUT"; fi
       - name: Pillow (reduce imágenes grandes; opcional)
         if: steps.z.outputs.hay == '1'
         run: pip install pillow --break-system-packages || pip install pillow || true
